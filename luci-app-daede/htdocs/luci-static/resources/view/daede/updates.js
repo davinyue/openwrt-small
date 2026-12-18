@@ -18,6 +18,10 @@ const DATA_PATHS = {
 // default lives in one place — update-geo.sh — avoiding UI/script drift.
 const GEO_PRESETS = {
 	loyalsoldier: { geoip: '', geosite: '' },
+	metacubex: {
+		geoip:   'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat',
+		geosite: 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat'
+	},
 	v2fly: {
 		geoip:   'https://github.com/v2fly/geoip/releases/latest/download/geoip.dat',
 		geosite: 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat'
@@ -26,6 +30,7 @@ const GEO_PRESETS = {
 
 function currentPreset(gi, gs) {
 	if (!gi && !gs) return 'loyalsoldier';
+	if (gi === GEO_PRESETS.metacubex.geoip && gs === GEO_PRESETS.metacubex.geosite) return 'metacubex';
 	if (gi === GEO_PRESETS.v2fly.geoip && gs === GEO_PRESETS.v2fly.geosite) return 'v2fly';
 	return 'custom';
 }
@@ -35,13 +40,16 @@ const HEALTH_PATHS = {
 	btfDetached: '/usr/lib/debug/boot/vmlinux',
 	netns: '/run/netns/daens'
 };
+// geoip/geosite are 10 MB+; anything under 4 MiB came from a cut-off download.
+const GEO_MIN_BYTES = 4 * 1024 * 1024;
+
 const INDEX_STATUS_PATH = '/tmp/luci-app-daede.idx.status';
 let indexStartFailed = false;
 
 const CSS = [
 	'.dd-up-wrap{padding:6px 0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}',
 	'.dd-card{border:1px solid rgba(0,0,0,.06);border-radius:10px;padding:14px 16px;margin-bottom:14px;box-shadow:0 2px 8px rgba(0,0,0,.03);background:rgba(255,255,255,.02)}',
-	'.dd-card-title{font-size:12px;font-weight:600;opacity:.55;margin:0 0 10px;letter-spacing:.3px;text-transform:uppercase}',
+	'.dd-card-title{font-size:12px;font-weight:600;opacity:.62;margin:0 0 10px !important;padding:0 !important;letter-spacing:.3px;text-transform:uppercase;color:inherit !important;background:transparent !important;background-color:transparent !important;line-height:1.4 !important}',
 	'.dd-up-row{display:grid;grid-template-columns:24px 130px 1fr auto auto;gap:10px;align-items:center;font-size:12px;padding:7px 0;border-top:1px dashed rgba(128,128,128,.18)}',
 	'.dd-up-row:first-of-type{border-top:0}',
 	'.dd-up-icon{font-size:14px;text-align:center;line-height:1}',
@@ -52,13 +60,13 @@ const CSS = [
 	'.dd-up-name{font-weight:600;opacity:.85}',
 	'.dd-up-meta{opacity:.7;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
 	'.dd-up-version{font-size:11px;opacity:.55;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;white-space:nowrap}',
-	'.dd-up-btn{font-size:11px;line-height:1.4;min-height:0;height:auto;padding:4px 12px;border-radius:5px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;white-space:nowrap}',
-	'.dd-up-btn:hover{background:rgba(128,128,128,.12)}',
+	'.dd-up-btn{font-size:11px !important;line-height:1.4 !important;min-height:0 !important;height:auto !important;padding:4px 12px !important;border-radius:5px !important;border:1px solid rgba(128,128,128,.35) !important;background:transparent !important;color:inherit !important;cursor:pointer;white-space:nowrap;box-shadow:none !important}',
+	'.dd-up-btn:hover{background:rgba(128,128,128,.12) !important}',
 	'.dd-up-btn:disabled{opacity:.45;cursor:not-allowed}',
-	'.dd-up-btn-primary{border-color:#4aa065;color:#4aa065}',
+	'.dd-up-btn-primary{border-color:#4aa065 !important;color:#4aa065 !important}',
 	'.dd-backup-buttons{display:flex;align-items:center;gap:8px}',
-	'.dd-backup-reset{border-color:rgba(217,109,109,.55);color:#d96d6d}',
-	'@media(max-width:640px){.dd-backup-row{grid-template-columns:24px minmax(0,1fr)}.dd-backup-row .dd-up-meta{grid-column:2;white-space:normal}.dd-backup-row>span:nth-child(4){display:none}.dd-backup-buttons{grid-column:2;flex-wrap:wrap}}',
+	'.dd-backup-reset{border-color:rgba(217,109,109,.55) !important;color:#d96d6d !important}',
+	'@media(max-width:640px){.dd-up-row{grid-template-columns:22px minmax(0,1fr) auto;gap:4px 8px}.dd-up-row>span:nth-child(4){display:none}.dd-up-row .dd-up-meta{grid-column:2/4;grid-row:2;white-space:normal;word-break:break-word;font-size:11.5px}.dd-up-row>:nth-child(5){grid-column:3;grid-row:1}.dd-backup-row{grid-template-columns:22px minmax(0,1fr)}.dd-backup-row .dd-up-meta{grid-column:2;grid-row:2}.dd-backup-buttons{grid-column:2;grid-row:3;flex-wrap:wrap}}',
 	'.dd-geo-row{display:grid;grid-template-columns:96px 1fr;gap:10px;align-items:center;font-size:12px;padding:6px 0}',
 	'.dd-geo-row label{opacity:.75;font-weight:600}',
 	'.dd-geo-row input[type=text],.dd-geo-row select{font-size:12px;padding:4px 8px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;width:100%}',
@@ -140,6 +148,17 @@ function probeIndex() {
 	});
 }
 
+function probeSysHealth() {
+	return fs.exec('/usr/share/luci-app-daede/sys-health.sh', []).then(function(res) {
+		const out = {};
+		String(res && res.stdout || '').split('\n').forEach(function(line) {
+			const idx = line.indexOf('=');
+			if (idx > 0) out[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+		});
+		return out;
+	}).catch(function() { return null; });
+}
+
 // YYYYMMDD-HHMM stamp for backup filenames
 function stamp() {
 	const d = new Date(), p = n => (n < 10 ? '0' : '') + n;
@@ -179,8 +198,8 @@ return view.extend({
 		const mkRow = function(icon, iconCls, name, meta, btn) {
 			return E('div', { 'class': 'dd-up-row' }, [
 				E('span', { 'class': 'dd-up-icon ' + iconCls }, icon),
-				E('span', { 'class': 'dd-up-name' }, name),
-				E('span', { 'class': 'dd-up-meta', 'title': meta }, meta),
+				E('span', { 'class': 'dd-up-name' }, [ name ]),
+				E('span', { 'class': 'dd-up-meta', 'title': meta }, [ meta ]),
 				E('span', {}, ''),
 				btn || E('span', {}, '')
 			]);
@@ -227,7 +246,7 @@ return view.extend({
 		const fileInput = E('input', { 'type': 'file', 'accept': '.tar.gz,.gz,application/gzip', 'style': 'display:none' });
 		let backupBusy = false;
 		const showBackupError = function(e) {
-			ui.addNotification(null, E('p', {}, e.message || String(e)), 'error');
+			ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'error');
 		};
 		const configOperation = function(button, operation) {
 			if (backupBusy) return Promise.resolve();
@@ -250,7 +269,7 @@ return view.extend({
 			return new Promise(function(resolve) {
 				const answer = function(value) { ui.hideModal(); resolve(value); };
 				ui.showModal(_('Confirm configuration operation'), [
-					E('p', {}, message),
+					E('p', {}, [ message ]),
 					E('div', { 'class': 'right' }, [
 						E('button', { 'class': 'cbi-button', 'click': function() { answer(false); } }, _('Cancel')),
 						' ',
@@ -284,7 +303,7 @@ return view.extend({
 			daedSession.clear(window.localStorage);
 			['dae', 'daed', 'daede'].forEach(function(name) { uci.unload(name); });
 			ui.showModal(_('Configuration restored'), [
-				E('p', {}, message),
+				E('p', {}, [ message ]),
 				E('div', { 'class': 'right' }, E('button', {
 					'class': 'cbi-button cbi-button-positive', 'click': function() { window.location.reload(); }
 				}, _('Reload Page')))
@@ -356,6 +375,7 @@ return view.extend({
 			});
 			probes.push(probePkg('luci-app-daede'));
 			probes.push(probeIndex());
+			probes.push(probeSysHealth());
 
 			if (ctx.backend.useNetns)
 				probes.push(probeFile(HEALTH_PATHS.netns));
@@ -369,7 +389,8 @@ return view.extend({
 				});
 				const luci = r[pkgOffset + corePkgs.length];
 				const indexState = r[pkgOffset + corePkgs.length + 1];
-				const ns = r[pkgOffset + corePkgs.length + 2];
+				const sysHealth = r[pkgOffset + corePkgs.length + 2];
+				const ns = r[pkgOffset + corePkgs.length + 3];
 
 				// data rows
 				while (dataBody.firstChild) dataBody.removeChild(dataBody.firstChild);
@@ -379,12 +400,15 @@ return view.extend({
 				].forEach(function(entry) {
 					const btn = E('button', { 'class': 'dd-up-btn dd-up-btn-primary' }, _('Update'));
 					btn.addEventListener('click', function() { updateGeo(entry.k, btn); });
+					// A truncated download still exists and parses; the size is the only tell.
+					const incomplete = entry.r.exists && entry.r.size < GEO_MIN_BYTES;
 					const meta = entry.r.exists
 						? fmtBytes(entry.r.size) + (entry.r.mtime ? ' · ' + fmtMtime(entry.r.mtime) : '')
+							+ (incomplete ? ' · ' + _('incomplete, update again') : '')
 						: _('missing — click Update to fetch');
 					dataBody.appendChild(mkRow(
-						entry.r.exists ? '✓' : '✗',
-						entry.r.exists ? 'dd-up-ok' : 'dd-up-err',
+						incomplete ? '⚠' : entry.r.exists ? '✓' : '✗',
+						incomplete ? 'dd-up-warn' : entry.r.exists ? 'dd-up-ok' : 'dd-up-err',
 						entry.name,
 						meta,
 						btn
@@ -406,7 +430,11 @@ return view.extend({
 					// a stale compile-jell build) must never be offered as an upgrade.
 					const cmp = (entry.r.installed && entry.r.latest)
 						? cmpVer(entry.r.latest, entry.r.installed) : null;
-					const updatable = indexState === 'success' && cmp !== null && cmp > 0;
+					// The index state is global: one dead third-party feed marks the
+					// whole refresh failed even though our feed updated fine. Trust a
+					// version found in the index; only fall back to the refresh state
+					// when this package has no feed version at all.
+					const updatable = cmp !== null && cmp > 0;
 					let meta;
 					if (!entry.r.installed) {
 						meta = entry.r.state === 'manual' ? _('not installed via package manager')
@@ -414,53 +442,77 @@ return view.extend({
 							: entry.r.state === 'error' ? _('package status unavailable') : _('Not installed');
 						btn.disabled = true;
 						btn.textContent = _('Unavailable');
-					} else if (indexState === 'failed') {
-						meta = _('installed') + ': ' + entry.r.installed + ' · ' + _('package index refresh failed');
-						btn.disabled = true;
-					} else if (indexState !== 'success') {
-						meta = _('installed') + ': ' + entry.r.installed + ' · ' + _('refreshing package indexes');
-						btn.disabled = true;
-					} else if (!entry.r.latest) {
-						meta = _('installed') + ': ' + entry.r.installed + ' · ' + _('package not found in configured feeds');
-						btn.disabled = true;
 					} else if (updatable) {
 						meta = _('installed') + ': ' + entry.r.installed + ' → ' + _('latest') + ': ' + entry.r.latest;
+					} else if (!entry.r.latest) {
+						meta = _('installed') + ': ' + entry.r.installed + ' · ' + (
+							indexState === 'failed' ? _('package index refresh failed')
+							: indexState !== 'success' ? _('refreshing package indexes')
+							: _('package not found in configured feeds'));
+						btn.disabled = true;
+					} else if (indexState === 'running') {
+						meta = _('installed') + ': ' + entry.r.installed + ' · ' + _('refreshing package indexes');
+						btn.disabled = true;
 					} else {
 						meta = _('installed') + ': ' + entry.r.installed + ' · ' + _('up to date');
 						btn.disabled = true;
 					}
-					const uncertain = entry.r.installed && (indexState !== 'success' || !entry.r.latest);
+					// No ⚠ while the index refreshes: an installed package is shown as
+					// ✓ and the meta text carries the refresh/failure detail.
 					pkgBody.appendChild(mkRow(
-						updatable ? '↑' : (uncertain ? '⚠' : (entry.r.installed ? '✓' : '✗')),
-						updatable ? 'dd-up-new' : (uncertain ? 'dd-up-warn' : (entry.r.installed ? 'dd-up-ok' : 'dd-up-err')),
+						updatable ? '↑' : (entry.r.installed ? '✓' : '✗'),
+						updatable ? 'dd-up-new' : (entry.r.installed ? 'dd-up-ok' : 'dd-up-err'),
 						entry.name,
 						meta,
 						btn
 					));
 				});
 
-				// health rows
+				// health rows (compact 4 essential eBPF & backend checks)
 				while (healthBody.firstChild) healthBody.removeChild(healthBody.firstChild);
+
+				const kVer = (sysHealth && sysHealth.kernel) ? sysHealth.kernel : 'unknown';
+				const kOk = !sysHealth || sysHealth.kernel_ok === '1';
+				const hasBtf = btf.exists || btfDetached.exists;
+				const btfSize = btf.exists ? fmtBytes(btf.size) : (btfDetached.exists ? fmtBytes(btfDetached.size) : '');
+				const kBtfOk = kOk && hasBtf;
+				const kBtfMsg = hasBtf
+					? kVer + ' · BTF ' + btfSize + (kOk ? '' : ' · ' + _('dae recommends Linux 5.17+'))
+					: kVer + ' · ' + _('not available — eBPF needs CONFIG_DEBUG_INFO_BTF or vmlinux-btf');
 				healthBody.appendChild(mkRow(
-					running[ctx.name] ? '✓' : '✗',
-					running[ctx.name] ? 'dd-up-ok' : 'dd-up-err',
-					_('%s process').format(ctx.name),
-					running[ctx.name] ? _('pgrep reports the backend is running') : _('backend process is not running')
+					kBtfOk ? '✓' : (hasBtf ? '⚠' : '✗'),
+					kBtfOk ? 'dd-up-ok' : (hasBtf ? 'dd-up-warn' : 'dd-up-err'),
+					_('Kernel & BTF'),
+					kBtfMsg
 				));
 
-				if (btf.exists)
-					healthBody.appendChild(mkRow('✓', 'dd-up-ok', _('Kernel BTF'), HEALTH_PATHS.btf + ' · ' + fmtBytes(btf.size)));
-				else if (btfDetached.exists)
-					healthBody.appendChild(mkRow('✓', 'dd-up-ok', _('Kernel BTF'), HEALTH_PATHS.btfDetached + ' · ' + fmtBytes(btfDetached.size)));
-				else
-					healthBody.appendChild(mkRow('✗', 'dd-up-err', _('Kernel BTF'), _('not available — eBPF needs CONFIG_DEBUG_INFO_BTF or vmlinux-btf')));
+				if (sysHealth) {
+					const bpfOk = sysHealth.bpffs === '1';
+					healthBody.appendChild(mkRow(
+						bpfOk ? '✓' : '⚠',
+						bpfOk ? 'dd-up-ok' : 'dd-up-warn',
+						_('BPF filesystem'),
+						bpfOk
+							? '/sys/fs/bpf · ' + _('mounted')
+							: '/sys/fs/bpf · ' + _('not mounted — run mount -t bpf bpf /sys/fs/bpf')
+					));
+					const fwdOk = sysHealth.ip_forward === '1';
+					healthBody.appendChild(mkRow(
+						fwdOk ? '✓' : '⚠',
+						fwdOk ? 'dd-up-ok' : 'dd-up-warn',
+						_('IPv4 forwarding'),
+						fwdOk
+							? 'net.ipv4.ip_forward = 1'
+							: 'net.ipv4.ip_forward = 0 · ' + _('needed for LAN/gateway transparent proxy')
+					));
+				}
 
 				if (ctx.backend.hasWebUI) {
 					const listenAddr = uci.get('daed', 'config', 'listen_addr') || ctx.backend.defaultListen;
 					const port = listenAddr.split(':').slice(-1)[0];
 					healthBody.appendChild(mkRow(
-						service.running ? '✓' : '✗',
-						service.running ? 'dd-up-ok' : 'dd-up-err',
+						service.running ? '✓' : '⚠',
+						service.running ? 'dd-up-ok' : 'dd-up-warn',
 						_('WebUI/API'),
 						service.running ? _('service is running, expected on port %s').format(port) : _('service is stopped')
 					));
@@ -468,9 +520,7 @@ return view.extend({
 					healthBody.appendChild(mkRow('✓', 'dd-up-ok', _('Hot reload'), _('/etc/init.d/dae hot_reload is available')));
 				}
 
-				if (ctx.backend.useNetns && ns && ns.exists && running[ctx.name]) {
-					healthBody.appendChild(mkRow('✓', 'dd-up-ok', _('netns daens'), HEALTH_PATHS.netns + ' · ' + _('in use by daed')));
-				} else if (ctx.backend.useNetns && ns && ns.exists) {
+				if (ctx.backend.useNetns && ns && ns.exists && !running[ctx.name]) {
 					const btn = E('button', { 'class': 'dd-up-btn' }, _('Clean'));
 					btn.addEventListener('click', function() {
 						btn.disabled = true;
@@ -483,8 +533,6 @@ return view.extend({
 						}).finally(function() { btn.disabled = false; });
 					});
 					healthBody.appendChild(mkRow('⚠', 'dd-up-warn', _('netns daens'), HEALTH_PATHS.netns + ' · ' + _('exists, may block daed start'), btn));
-				} else if (ctx.backend.useNetns) {
-					healthBody.appendChild(mkRow('✓', 'dd-up-ok', _('netns daens'), HEALTH_PATHS.netns + ' · ' + _('clean')));
 				}
 			});
 		};
@@ -502,6 +550,7 @@ return view.extend({
 
 			const presetSel = E('select', {}, [
 				E('option', { 'value': 'loyalsoldier' }, 'Loyalsoldier'),
+				E('option', { 'value': 'metacubex' }, 'MetaCubeX'),
 				E('option', { 'value': 'v2fly' }, 'v2fly'),
 				E('option', { 'value': 'custom' }, _('Custom'))
 			]);
@@ -535,7 +584,8 @@ return view.extend({
 				let gi = '', gs = '';
 				const geoAuto = autoSel.value !== 'off';
 				const geoFreq = autoSel.value === 'weekly' ? 'weekly' : 'daily';
-				if (p === 'v2fly') { gi = GEO_PRESETS.v2fly.geoip; gs = GEO_PRESETS.v2fly.geosite; }
+				if (p === 'metacubex') { gi = GEO_PRESETS.metacubex.geoip; gs = GEO_PRESETS.metacubex.geosite; }
+				else if (p === 'v2fly') { gi = GEO_PRESETS.v2fly.geoip; gs = GEO_PRESETS.v2fly.geosite; }
 				else if (p === 'custom') { gi = giInput.value.trim(); gs = gsInput.value.trim(); }
 				uci.set('daede', 'config', 'geoip_url', gi);
 				uci.set('daede', 'config', 'geosite_url', gs);

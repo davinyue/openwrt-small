@@ -54,7 +54,7 @@ const port_presets = {
       	common_udpport: uci.get(uciconf, ucifchm, 'common_udpport') || '20-21,22,53,80,110,143,443,853,993,995,8080,8443,9418',
       	smtp_tcpport: uci.get(uciconf, ucifchm, 'smtp_tcpport') || '465,587',
       	stun_port: uci.get(uciconf, ucifchm, 'stun_port') || '3478,19302',
-      	turn_port: uci.get(uciconf, ucifchm, 'turn_port') || '5349',
+      	turn_tcpport: uci.get(uciconf, ucifchm, 'turn_tcpport') || '5349',
 		google_fcm_port: uci.get(uciconf, ucifchm, 'google_fcm_port') || '443,5228-5230',
       	steam_client_port: uci.get(uciconf, ucifchm, 'steam_client_port') || '27015-27050',
       	steam_p2p_udpport: uci.get(uciconf, ucifchm, 'steam_p2p_udpport') || '3478,4379,4380,27000-27100',
@@ -831,6 +831,7 @@ uci.foreach(uciconf, ucinode, (cfg) => {
 				path: cfg.transport_path || '/',
 				headers: cfg.transport_http_headers ? json(cfg.transport_http_headers) : null,
 				mode: cfg.transport_xhttp_mode,
+				"max-receive-buffer-per-stream": strToInt(cfg.transport_xhttp_max_receive_buffer_per_stream) || null,
 				"no-grpc-header": strToBool(cfg.transport_xhttp_no_grpc_header),
 				"x-padding-bytes": cfg.transport_xhttp_x_padding_bytes,
 				// @bypassing CDN's potential detection /* https://github.com/MetaCubeX/mihomo/commit/2337d70d86fa15efe7b69ee54bff6139ebfabcf6 */
@@ -904,7 +905,7 @@ uci.foreach(uciconf, ucipgrp, (cfg) => {
 		url: cfg.url,
 		interval: cfg.url ? durationToSecond(cfg.interval) ?? 600 : null,
 		timeout: cfg.url ? strToInt(cfg.timeout) || 5000 : null,
-		lazy: (cfg.lazy === '0') ? false : null,
+		lazy: (cfg.lazy === '0') ? false : true,
 		"expected-status": cfg.url ? cfg.expected_status || '204' : null,
 		"max-failed-times": cfg.url ? strToInt(cfg.max_failed_times) ?? 5 : null,
 		// General fields
@@ -937,15 +938,6 @@ uci.foreach(uciconf, uciprov, (cfg) => {
 			proxy: get_proxy(cfg.proxy),
 			"age-secret-key": cfg.age_private_key,
 			header: cfg.header ? json(cfg.header) : null,
-			/* Health fields */
-			"health-check": cfg.health_enable === '0' ? {enable: false} : {
-				enable: true,
-				url: cfg.health_url,
-				interval: durationToSecond(cfg.health_interval) ?? 600,
-				timeout: strToInt(cfg.health_timeout) || 5000,
-				lazy: (cfg.health_lazy === '0') ? false : null,
-				"expected-status": cfg.health_expected_status || '204'
-			},
 			/* Override fields */
 			override: {
 				"additional-prefix": cfg.override_prefix,
@@ -970,7 +962,16 @@ uci.foreach(uciconf, uciprov, (cfg) => {
 			filter: parse_filter(cfg.filter),
 			"exclude-filter": parse_filter(cfg.exclude_filter),
 			"exclude-type": parse_filter(cfg.exclude_type)
-		})
+		}),
+		/* Health fields */
+		"health-check": strToBool(cfg.health_enable) ? {
+			enable: true,
+			url: cfg.health_url,
+			interval: durationToSecond(cfg.health_interval) ?? 600,
+			timeout: strToInt(cfg.health_timeout) || 5000,
+			lazy: (cfg.health_lazy === '0') ? false : true,
+			"expected-status": cfg.health_expected_status || '204'
+		} : {enable: false},
 	};
 });
 /* Provider END */

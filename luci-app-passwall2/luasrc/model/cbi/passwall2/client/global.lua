@@ -130,15 +130,7 @@ if (has_singbox or has_xray) and #nodes_table > 0 then
 	end
 end
 
----- Check the transparent proxy component
-local handle = io.popen("lsmod")
-local mods = ""
-if handle then
-	mods = handle:read("*a") or ""
-	handle:close()
-end
-
-if (mods:find("REDIRECT") and mods:find("TPROXY")) or (mods:find("nft_redir") and mods:find("nft_tproxy")) then
+if api.get_transparent_proxy_support() then
 	o = s:taboption("Main", Flag, "localhost_proxy", translate("Localhost Proxy"), translate("When selected, localhost can transparent proxy."))
 	o.default = "1"
 	o.rmempty = false
@@ -347,6 +339,32 @@ function s2.create(e, t)
 	local uid = "socks_" .. api.gen_random_char(5)
 	TypedSection.create(e, uid)
 	luci.http.redirect(e.extedit:format(uid))
+end
+function s2.remove(e, t)
+	local map = e.map
+	local function remove_from_list(s, option)
+		local nodes = s[option]
+		if not nodes then return end
+		if type(nodes) ~= "table" then nodes = { nodes } end
+		local remaining = {}
+		for _, node in ipairs(nodes) do
+			if node ~= t then
+				remaining[#remaining + 1] = node
+			end
+		end
+		if #remaining < #nodes then
+			map:set(s[".name"], option, remaining)
+		end
+	end
+
+	map:foreach("nodes", function(s)
+		remove_from_list(s, "urltest_node")
+		remove_from_list(s, "balancing_node")
+		if s.fallback_node == t then
+			map:del(s[".name"], "fallback_node")
+		end
+	end)
+	TypedSection.remove(e, t)
 end
 
 ---- Enable

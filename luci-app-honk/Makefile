@@ -5,18 +5,18 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-honk
-PKG_VERSION:=2026.11.12.2
+PKG_VERSION:=2026.12.04.3
 PKG_RELEASE:=1
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 
-PKG_SOURCE:=doona-9dcb9489-355f3716f059.tar.gz
+PKG_SOURCE:=doona-776d7f2b-0a44d3d721ad.tar.gz
 # Each package Makefile is evaluated on its own, so this tag is defined here too
 # instead of relying on the honk package's variable. It must match honk/Makefile:
 # scripts/check.sh enforces that.
-HONK_SOURCE_TAG?=source-42975766273
+HONK_SOURCE_TAG?=source-46124989576
 PKG_SOURCE_URL?=https://github.com/kenzok8/openwrt-honk/releases/download/$(HONK_SOURCE_TAG)
 PKG_SOURCE_SUBDIR:=doona
-PKG_HASH:=355f3716f059904ea5a74969e46af59cf282253101fb7cb27a778a2c620c32de
+PKG_HASH:=0a44d3d721ad052693b2a2054e1735ecbc61cc4efa0940fa9216d8d6ac089849
 
 -include $(CURDIR)/generated-doona-stage.mk
 
@@ -29,7 +29,7 @@ define Package/luci-app-honk
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=LuCI support for Honk
-  DEPENDS:=+honk +rpcd +luci-base +cgi-io +jsonfilter
+  DEPENDS:=+honk +rpcd +luci-base +cgi-io +jsonfilter +curl +ucode-mod-socket
   PKGARCH:=all
   URL:=https://github.com/kenzok8/openwrt-honk
   MAINTAINER:=kenzok8
@@ -68,6 +68,9 @@ define Package/luci-app-honk/install
 	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/update-pkg.sh $(1)/usr/share/luci-app-honk/update-pkg.sh
 	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/update-geo.sh $(1)/usr/share/luci-app-honk/update-geo.sh
 	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/geo-cron.sh $(1)/usr/share/luci-app-honk/geo-cron.sh
+	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/node-speedtest.uc $(1)/usr/share/luci-app-honk/node-speedtest.uc
+	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/proxy-check.sh $(1)/usr/share/luci-app-honk/proxy-check.sh
+	$(INSTALL_BIN) ./root/usr/share/luci-app-honk/sys-health.sh $(1)/usr/share/luci-app-honk/sys-health.sh
 
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-honk.json $(1)/usr/share/luci/menu.d/luci-app-honk.json

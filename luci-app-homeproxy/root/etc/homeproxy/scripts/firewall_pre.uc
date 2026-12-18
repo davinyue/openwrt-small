@@ -20,7 +20,8 @@ if (getenv('HOMEPROXY_SERVER_READY') === '1')
 		push(input, `meta l4proto ${network} th dport ${server.port} counter accept comment "!${cfgname}: accept server ${server['.name']}"`);
 	});
 
-const input_file = RUN_DIR + '/fw4_input.nft';
+const input_file = ARGV[0] || RUN_DIR + '/fw4_input.nft';
 
-if (writefile(input_file, length(input) ? join('\n', input) + '\n' : '') === null)
+const content = length(input) ? join('\n', input) + '\n' : '';
+if (writefile(input_file, content) !== length(content))
 	exit(1);

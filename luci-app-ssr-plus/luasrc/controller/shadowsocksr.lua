@@ -649,7 +649,7 @@ function index()
 	entry({"admin", "services", "shadowsocksr", "control"}, cbi("shadowsocksr/control"), _("Access Control"), 30).leaf = true
 	entry({"admin", "services", "shadowsocksr", "advanced"}, cbi("shadowsocksr/advanced"), _("Advanced Settings"), 50).leaf = true
 	entry({"admin", "services", "shadowsocksr", "server"}, arcombine(cbi("shadowsocksr/server"), cbi("shadowsocksr/server-config")), _("SSR Server"), 60).leaf = true
-	entry({"admin", "services", "shadowsocksr", "component"}, cbi("shadowsocksr/component"), _("Component Update"), 65).leaf = true
+	entry({"admin", "services", "shadowsocksr", "component"}, form("shadowsocksr/component"), _("Component Update"), 65).leaf = true
 	entry({"admin", "services", "shadowsocksr", "status"}, form("shadowsocksr/status"), _("Status"), 70).leaf = true
 	entry({"admin", "services", "shadowsocksr", "check"}, call("check_status"))
 	entry({"admin", "services", "shadowsocksr", "refresh"}, call("refresh_data"))
@@ -1615,7 +1615,14 @@ end
 function check_status()
 	local e = {}
 	local target = luci.http.formvalue("set") or ""
-	e.ret = luci.sys.call("curl -m 3 -sS -o /dev/null http://www." .. target .. ".com >/dev/null 2>&1")
+	if target == "google" then
+		local code = luci.sys.exec("curl -m 5 -s -o /dev/null -w '%{http_code}' https://www.google.com/generate_204")
+		e.ret = code == "204" and 0 or 1
+	elseif target == "baidu" then
+		e.ret = luci.sys.call("curl -m 3 -s -o /dev/null http://www.baidu.com")
+	else
+		e.ret = 1
+	end
 	luci.http.prepare_content("application/json")
 	luci.http.write_json(e)
 end

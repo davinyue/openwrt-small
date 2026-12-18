@@ -84,26 +84,6 @@ function convertSs(node) {
 	return 'ss://' + auth + '@' + endpoint(node.server, node.port) + query + '#' + encodeURIComponent(node.name || 'Node');
 }
 
-function convertSsr(node) {
-	requireFields(node, [ 'server', 'port', 'cipher', 'password', 'protocol', 'obfs' ]);
-	const query = [];
-	query.push('remarks=' + base64Url(node.name || 'Node'));
-	if (node['protocol-param'])
-		query.push('protoparam=' + base64Url(node['protocol-param']));
-	if (node['obfs-param'])
-		query.push('obfsparam=' + base64Url(node['obfs-param']));
-
-	const payload = [
-		node.server,
-		node.port,
-		node.protocol,
-		node.cipher,
-		node.obfs,
-		base64Url(node.password)
-	].join(':') + '/?' + query.join('&');
-	return 'ssr://' + base64Url(payload);
-}
-
 function convertVmess(node) {
 	requireFields(node, [ 'server', 'port', 'uuid' ]);
 	const network = node.network || 'tcp';
@@ -210,12 +190,32 @@ function convertAnytls(node) {
 		(params.toString() ? '?' + params.toString() : '') + '#' + encodeURIComponent(node.name || 'Node');
 }
 
+function convertSocks5(node) {
+	requireFields(node, [ 'server', 'port' ]);
+	let auth = '';
+	if (node.username || node.password)
+		auth = encodeURIComponent(node.username || '') + ':' + encodeURIComponent(node.password || '') + '@';
+	return 'socks5://' + auth + endpoint(node.server, node.port) + '#' + encodeURIComponent(node.name || 'Node');
+}
+
+function convertJuicity(node) {
+	requireFields(node, [ 'server', 'port', 'uuid', 'password' ]);
+	const params = new URLSearchParams();
+	setIf(params, 'sni', node.sni || node.servername);
+	setIf(params, 'congestion_control', node['congestion-control'] || node.congestion_control);
+	if (node['skip-cert-verify'])
+		params.set('allow_insecure', '1');
+	return 'juicity://' + encodeURIComponent(node.uuid) + ':' + encodeURIComponent(node.password) + '@' +
+		endpoint(node.server, node.port) + (params.toString() ? '?' + params.toString() : '') +
+		'#' + encodeURIComponent(node.name || 'Node');
+}
+
 function isMetadataProxy(node) {
 	const name = String(node && node.name || '').trim();
 	if (!name)
 		return false;
 
-	return /(?:官网|QQ|流量|续费|应急|重置|到期|过期|剩余|套餐)/i.test(name) ||
+	return /(?:官网|QQ|流量|续费|应急|重置|到期|过期|剩余|套餐|免费|公告|通知|网址|客服)/i.test(name) ||
 		/^(?:traffic|bandwidth|expire|expiry|expiration|subscription(?:\s+info)?|official\s+website|website)\s*[:：|]/i.test(name) ||
 		/^(?:(?:剩余|可用|已用|总)?流量|套餐到期|到期时间|到期日|过期时间|有效期|订阅信息)\s*[:：|]/i.test(name) ||
 		/^(?:官方网站|官网地址|官方网址|网站地址)\s*[:：|]/i.test(name) ||
@@ -226,14 +226,16 @@ function convertProxy(node) {
 	const type = String(node && node.type || '').toLowerCase();
 	const converters = {
 		ss: convertSs,
-		ssr: convertSsr,
 		vmess: convertVmess,
 		vless: convertVless,
 		trojan: convertTrojan,
 		tuic: convertTuic,
 		hysteria2: convertHysteria2,
 		hy2: convertHysteria2,
-		anytls: convertAnytls
+		anytls: convertAnytls,
+		socks5: convertSocks5,
+		socks: convertSocks5,
+		juicity: convertJuicity
 	};
 
 	try {
@@ -241,6 +243,10 @@ function convertProxy(node) {
 			throw new Error('Node must be an object');
 		if (!converters[type])
 			throw new Error('Unsupported protocol: ' + (type || 'unknown'));
+		/* 核心只支持 tcp/ws/grpc，h2/http 生成的链接会让整批校验失败。 */
+		const net = String(node.network || 'tcp').toLowerCase();
+		if (net !== 'tcp' && net !== 'ws' && net !== 'grpc')
+			throw new Error('Unsupported transport: ' + net);
 		return {
 			ok: true,
 			name: String(node.name || 'Node'),
@@ -265,7 +271,8 @@ function convertProxies(proxies) {
 
 // --- Paste-import helpers -------------------------------------------------
 
-const NODE_SCHEMES = /^(ss|ssr|vmess|vless|trojan|tuic|hysteria2?|hy2|anytls|socks5|socks4|juicity|snell):\/\//i;
+/* 只列核心能收的 scheme：ssr / snell 核心不认，列进来只会在后面校验时失败。 */
+const NODE_SCHEMES = /^(ss|vmess|vless|trojan|tuic|hysteria2?|hy2|anytls|socks5|socks4a?|juicity|masque):\/\//i;
 
 function looksLikeNodeList(text) {
 	const lines = String(text || '').split('\n');
@@ -485,6 +492,100 @@ function parseMihomoJson(text) {
 	return { links: links, rejected: rejected };
 }
 
+function extractUriMeta(line, index) {
+	const sep = line.indexOf('://');
+	const proto = sep > 0 ? line.slice(0, sep).toLowerCase() : 'unknown';
+	let name = '';
+	if (proto === 'vmess') {
+		const decoded = tryBase64Decode(line.slice(sep + 3));
+		if (decoded) {
+			try {
+				const obj = JSON.parse(decoded);
+				name = String(obj && obj.ps || '').trim();
+			} catch (e) {}
+		}
+	} else {
+		const hash = line.indexOf('#');
+		if (hash >= 0) {
+			const frag = line.slice(hash + 1);
+			try { name = decodeURIComponent(frag).trim(); } catch (e) { name = frag.trim(); }
+		}
+	}
+	return {
+		name: name || (proto.toUpperCase() + '-' + (index + 1)),
+		type: proto === 'hy2' ? 'hysteria2' : proto,
+		link: line
+	};
+}
+
+function parseSubscriptionItems(content, yaml) {
+	let text = String(content || '').trim();
+	const empty = { items: [], skippedInfo: 0, rejected: 0 };
+	if (!text)
+		return empty;
+
+	if (!looksLikeNodeList(text) && !looksLikeClashYaml(text) && !looksLikeMihomoJson(text) && !looksLikeSurge(text)) {
+		const decoded = tryBase64Decode(text);
+		if (decoded && (looksLikeNodeList(decoded) || looksLikeClashYaml(decoded) || looksLikeMihomoJson(decoded) || looksLikeSurge(decoded)))
+			text = decoded;
+	}
+
+	const items = [];
+	let skippedInfo = 0;
+	let rejected = 0;
+
+	if (looksLikeMihomoJson(text)) {
+		let doc;
+		try { doc = JSON.parse(text); } catch (e) { return { items: [], skippedInfo: 0, rejected: 1 }; }
+		((doc && doc.outbounds) || []).forEach(function(node) {
+			const norm = normalizeMihomoNode(node);
+			if (isMetadataProxy(norm)) { skippedInfo++; return; }
+			const res = convertProxy(norm);
+			if (res.ok) items.push({ name: res.name, type: res.type, link: res.link });
+			else rejected++;
+		});
+		return { items: items, skippedInfo: skippedInfo, rejected: rejected };
+	}
+
+	if (looksLikeClashYaml(text) && yaml && yaml.load) {
+		const doc = yaml.load(text);
+		((doc && doc.proxies) || []).forEach(function(node) {
+			if (isMetadataProxy(node)) { skippedInfo++; return; }
+			const res = convertProxy(node);
+			if (res.ok) items.push({ name: res.name, type: res.type, link: res.link });
+			else rejected++;
+		});
+		return { items: items, skippedInfo: skippedInfo, rejected: rejected };
+	}
+
+	if (looksLikeSurge(text)) {
+		const parsed = parseSurgeProxies(text);
+		parsed.links.forEach(function(link, idx) {
+			const meta = extractUriMeta(link, idx);
+			if (isMetadataProxy({ name: meta.name })) { skippedInfo++; return; }
+			items.push(meta);
+		});
+		return { items: items, skippedInfo: skippedInfo, rejected: parsed.rejected };
+	}
+
+	String(text).split('\n').forEach(function(raw, idx) {
+		const line = raw.trim();
+		if (!line || line[0] === '#' || line[0] === ';' || line.indexOf('//') === 0)
+			return;
+		if (!NODE_SCHEMES.test(line)) {
+			rejected++;
+			return;
+		}
+		const meta = extractUriMeta(line, idx);
+		if (isMetadataProxy({ name: meta.name })) {
+			skippedInfo++;
+			return;
+		}
+		items.push(meta);
+	});
+	return { items: items, skippedInfo: skippedInfo, rejected: rejected };
+}
+
 return baseclass.extend({
 	convertProxy: convertProxy,
 	convertProxies: convertProxies,
@@ -497,5 +598,6 @@ return baseclass.extend({
 	parseUriList: parseUriList,
 	parseSurgeProxies: parseSurgeProxies,
 	parseMihomoJson: parseMihomoJson,
-	normalizeMihomoNode: normalizeMihomoNode
+	normalizeMihomoNode: normalizeMihomoNode,
+	parseSubscriptionItems: parseSubscriptionItems
 });

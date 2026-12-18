@@ -1063,9 +1063,11 @@ return view.extend({
 		so.depends('type', 'easytier');
 		so.modalonly = true;
 
-		so = ss.taboption('field_general', form.Flag, 'easytier_private_mode', _('Private room'),
-			_('Only nodes using the same %s and %s as this network are permitted to perform a handshake or relay traffic through this node.')
-			.format(_('Room name'), _('Room secret')));
+		so = ss.taboption('field_general', form.Flag, 'easytier_private_mode', _('Serve members only'),
+			_('This node perform handshake or relay traffic only with nodes that:') + '</br>' +
+			_('Node use the same %s and %s as this network.')
+				.format(_('Room name'), _('Room secret')) + '</br>' +
+			_('Or temporary-credential node is already trusted via admin-issued credential propagation.'));
 		so.default = so.disabled;
 		so.depends('type', 'easytier');
 		so.modalonly = true;
@@ -2018,6 +2020,12 @@ return view.extend({
 		so.depends({transport_enabled: '1', transport_type: 'ws', transport_ws_v2ray_http_upgrade: '1'});
 		so.modalonly = true;
 
+		so = ss.taboption('field_transport', form.Value, 'transport_xhttp_max_receive_buffer_per_stream', _('Max receive buffer per stream'),
+			_('In bytes. Larger windows may improve high-bandwidth/high-latency downloads but increase memory use and loaded latency.'));
+		so.datatype = 'uinteger';
+		so.depends({transport_enabled: '1', transport_type: 'xhttp'});
+		so.modalonly = true;
+
 		so = ss.taboption('field_transport', form.ListValue, 'transport_xhttp_mode', _('XHTTP mode'));
 		so.value('auto', _('Auto'));
 		so.value('stream-one', _('stream-one'));
@@ -2623,8 +2631,7 @@ return view.extend({
 
 		/* Health fields */
 		so = ss.taboption('field_health', form.Flag, 'health_enable', _('Enable'));
-		so.default = so.enabled;
-		so.depends({type: 'inline', '!reverse': true});
+		so.default = so.disabled;
 		so.modalonly = true;
 
 		so = ss.taboption('field_health', form.Value, 'health_url', _('Health check URL'));
@@ -2634,27 +2641,23 @@ return view.extend({
 		})
 		so.validate = hm.validateUrl;
 		so.retain = true;
-		so.depends({type: 'inline', '!reverse': true});
 		so.modalonly = true;
 
 		so = ss.taboption('field_health', form.Value, 'health_interval', _('Health check interval'),
 			_('In seconds. <code>%s</code> will be used if empty.').format('600'));
 		so.placeholder = '600';
 		so.validate = hm.validateTimeDuration;
-		so.depends({type: 'inline', '!reverse': true});
 		so.modalonly = true;
 
 		so = ss.taboption('field_health', form.Value, 'health_timeout', _('Health check timeout'),
 			_('In millisecond. <code>%s</code> will be used if empty.').format('5000'));
 		so.datatype = 'uinteger';
 		so.placeholder = '5000';
-		so.depends({type: 'inline', '!reverse': true});
 		so.modalonly = true;
 
 		so = ss.taboption('field_health', form.Flag, 'health_lazy', _('Lazy'),
 			_('No testing is performed when this provider node is not in use.'));
 		so.default = so.enabled;
-		so.depends({type: 'inline', '!reverse': true});
 		so.modalonly = true;
 
 		so = ss.taboption('field_health', form.Value, 'health_expected_status', _('Health check expected status'),
@@ -2662,7 +2665,6 @@ return view.extend({
 			_('For format see <a target="_blank" href="%s" rel="noreferrer noopener">%s</a>.')
 				.format('https://wiki.metacubex.one/config/proxy-groups/#expected-status', _('Expected status')));
 		so.placeholder = '200/302/400-503';
-		so.depends({type: 'inline', '!reverse': true});
 		so.modalonly = true;
 
 		/* General fields */

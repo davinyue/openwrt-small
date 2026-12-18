@@ -7,17 +7,19 @@
 
 'use strict';
 
-import { readfile, writefile } from 'fs';
+import { readfile } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 
 import {
 	addECHDNS, createNodeOutboundTags, filterExistingNodes, findDomainGroupConflict,
-	isEmpty, normalizeDomainList, normalizeList, parseURL,
-	domainListPath, resolveLanPolicy, splitDomainList,
+	isEmpty, normalizeDomainList, normalizeList,
+	domainListPath, rejectConfig, resolveLanPolicy, splitDomainList,
 	strToBool, strToInt, strToTime,
-	removeBlankAttrs, renderEndpoint, renderOutbound, validation, HP_DIR, RUN_DIR
+	writeConfig, validation, HP_DIR, RUN_DIR
 } from 'homeproxy';
+
+import { renderNode } from 'protocol';
 
 const ubus = connect();
 
@@ -35,29 +37,13 @@ const uciinfra = 'infra',
 const routing_mode = uci.get(uciconfig, ucimain, 'routing_mode') || 'bypass_mainland_china';
 
 if (!(routing_mode in ['bypass_mainland_china', 'global']))
-	die('Unsupported routing mode. Select bypass_mainland_china or global.');
+	rejectConfig('homeproxy.config.routing_mode must be bypass_mainland_china or global.');
 
 const lan_policy = resolveLanPolicy(uci, uciconfig);
 
 const node_outbound_tags = createNodeOutboundTags(uci, uciconfig);
 function get_node_outbound_tag(section_id) {
 	return node_outbound_tags[section_id] || `cfg-${section_id}-out`;
-}
-
-function domain_rule_set_tag(group, type) {
-	return `domain-${group.id}-${type}`;
-}
-
-function add_inline_domain_rule_set(rule_sets, group, type) {
-	const domains = type === 'suffix' ? group.suffixes : group.keywords;
-	if (!length(domains))
-		return;
-
-	push(rule_sets, {
-		type: 'inline',
-		tag: domain_rule_set_tag(group, type),
-		rules: [type === 'suffix' ? { domain_suffix: domains } : { domain_keyword: domains }]
-	});
 }
 
 let wan_dns = ubus.call('network.interface', 'status', {'interface': 'wan'})?.['dns-server']?.[0];
@@ -88,21 +74,11 @@ const tailscale_advertise_exit_node =
 const tailscale_listen_port = uci.get(uciconfig, ucitalscale, 'listen_port');
 
 if (tailscale_enabled && isEmpty(main_node))
-	die('Tailscale requires an enabled main node.');
+	rejectConfig('Tailscale requires an enabled main node.');
 if (tailscale_enabled && !isEmpty(tailscale_exit_node) && tailscale_advertise_exit_node)
-	die('Tailscale cannot use and advertise an exit node at the same time.');
+	rejectConfig('Tailscale cannot use and advertise an exit node at the same time.');
 
-let dns_server = uci.get(uciconfig, ucimain, 'dns_server');
-if (isEmpty(dns_server) || dns_server === 'wan')
-	dns_server = wan_dns;
-
-let china_dns_server;
-if (routing_mode === 'bypass_mainland_china') {
-	china_dns_server = uci.get(uciconfig, ucimain, 'china_dns_server');
-	if (isEmpty(china_dns_server) || type(china_dns_server) !== 'string' || china_dns_server === 'wan')
-		china_dns_server = wan_dns;
-}
-const dns_default_strategy = (ipv6_support === '1') ? 'prefer_ipv6' : 'prefer_ipv4';
+const dns_default_strategy = (ipv6_support === '1') ? 'prefer_ipv6' : 'ipv4_only';
 
 function make_domain_resolver(server) {
 	return {
@@ -117,13 +93,18 @@ const dns_evaluate_timeout = '3s';
 
 let domain_groups = [];
 
-function add_domain_group(id, kind, node) {
+function read_domain_group(id) {
 	const domains = normalizeDomainList(readfile(domainListPath(id)));
 	if (!length(domains))
 		return;
 
-	const split_domains = splitDomainList(domains);
-	push(domain_groups, { id, kind, node, ...split_domains });
+	return splitDomainList(domains);
+}
+
+function add_domain_group(id, kind) {
+	const domains = read_domain_group(id);
+	if (domains)
+		push(domain_groups, { id, kind, ...domains });
 }
 
 add_domain_group('direct', 'direct');
@@ -135,13 +116,12 @@ uci.foreach(uciconfig, 'domain_route', (cfg) => {
 		return;
 	const id = cfg['.name'];
 	if (!match(id, /^[A-Za-z0-9_]+$/) || (id in ['direct', 'proxy']))
-		die(`Invalid diversion group identifier ${id}.`);
+		rejectConfig('Diversion group identifiers may only contain letters, digits and underscores, and must not be direct or proxy.');
 
-	const domains = normalizeDomainList(readfile(domainListPath(id)));
-	if (!length(domains))
+	const split_domains = read_domain_group(id);
+	if (!split_domains)
 		return;
 
-	const split_domains = splitDomainList(domains);
 	if (cfg.node === 'urltest') {
 		const nodes = filterExistingNodes(uci, uciconfig, cfg.urltest_nodes);
 		if (!length(nodes)) {
@@ -161,7 +141,7 @@ uci.foreach(uciconfig, 'domain_route', (cfg) => {
 		push(domain_groups, { id, kind: 'tailscale', ...split_domains });
 		return;
 	}
-	if (isEmpty(cfg.node) || isEmpty(uci.get_all(uciconfig, cfg.node))) {
+	if (isEmpty(cfg.node) || uci.get(uciconfig, cfg.node) !== 'node') {
 		warn(`Diversion group ${id} selects an unavailable node; using the main node.\n`);
 		push(domain_groups, { id, kind: 'main', ...split_domains });
 		return;
@@ -171,7 +151,7 @@ uci.foreach(uciconfig, 'domain_route', (cfg) => {
 
 const domain_group_conflict = findDomainGroupConflict(domain_groups);
 if (domain_group_conflict)
-	die(`Domain rule ${domain_group_conflict.left.value} conflicts with ${domain_group_conflict.right.value}.`);
+	rejectConfig(`Domain rule ${domain_group_conflict.left.value} conflicts with ${domain_group_conflict.right.value}.`);
 
 function domain_group_outbound_tag(group) {
 	if (group.kind === 'direct')
@@ -187,11 +167,29 @@ function domain_group_outbound_tag(group) {
 	return get_node_outbound_tag(group.node);
 }
 
+function domainRuleSets(group) {
+	let sets = [];
+	for (let kind in ['suffix', 'keyword']) {
+		const domains = kind === 'suffix' ? group.suffixes : group.keywords;
+		if (length(domains))
+			push(sets, {
+				type: 'inline',
+				tag: `domain-${group.id}-${kind}`,
+				rules: [kind === 'suffix' ? { domain_suffix: domains } : { domain_keyword: domains }]
+			});
+	}
+	return sets;
+}
+
+for (let group in domain_groups) {
+	group.outbound = domain_group_outbound_tag(group);
+	group.sets = domainRuleSets(group);
+}
+
 const default_interface = uci.get(uciconfig, ucicontrol, 'bind_interface'),
       listen_interfaces = normalizeList(uci.get(uciconfig, ucicontrol, 'listen_interfaces'));
 
 const mixed_port = uci.get(uciconfig, uciinfra, 'mixed_port') || '5330';
-const clash_api_port = strToInt(uci.get(uciconfig, uciinfra, 'clash_api_port'));
 
 const tun_name = uci.get(uciconfig, uciinfra, 'tun_name') || 'singtun0';
 const tun_addr4 = uci.get(uciconfig, uciinfra, 'tun_addr4') || '172.19.0.1/30';
@@ -225,8 +223,17 @@ function normalize_cidrs(values) {
 	return map(values, (value) => match(value, /\//) ? value : `${value}/${match(value, /:/) ? 128 : 32}`);
 }
 
-function source_match(ipv4_option, ipv6_option, mac_option) {
-	const ips = normalize_cidrs(merge_control_options([ipv4_option, ipv6_option]));
+function merge_matches(matches) {
+	const rules = filter(matches, (rule) => rule);
+	if (length(rules) === 1)
+		return rules[0];
+	if (length(rules) > 1)
+		return { type: 'logical', mode: 'or', rules };
+	return null;
+}
+
+function source_match(ipv4_option, mac_option) {
+	const ips = normalize_cidrs(merge_control_options([ipv4_option]));
 	const macs = merge_control_options([mac_option]);
 	let rules = [];
 
@@ -235,11 +242,7 @@ function source_match(ipv4_option, ipv6_option, mac_option) {
 	if (length(macs))
 		push(rules, { source_mac_address: macs });
 
-	if (length(rules) === 1)
-		return rules[0];
-	if (length(rules) > 1)
-		return { type: 'logical', mode: 'or', rules };
-	return null;
+	return merge_matches(rules);
 }
 
 function destination_match(ipv4_option, ipv6_option) {
@@ -267,11 +270,7 @@ function routing_port_match() {
 	if (length(ranges))
 		push(rules, { port_range: ranges });
 
-	if (length(rules) === 1)
-		return rules[0];
-	if (length(rules) > 1)
-		return { type: 'logical', mode: 'or', rules };
-	return null;
+	return merge_matches(rules);
 }
 
 function push_route(rules, match_rule, outbound, invert) {
@@ -322,28 +321,18 @@ function tun_unlisted_match(match_rule) {
 	return tun_match({ ...match_rule, invert: !match_rule.invert });
 }
 
-function merge_matches(matches) {
-	const rules = filter(matches, (rule) => rule);
-	if (length(rules) === 1)
-		return rules[0];
-	if (length(rules) > 1)
-		return { type: 'logical', mode: 'or', rules };
-	return null;
-}
-
 function get_control_matches() {
 	const included_ports = routing_port_match();
 	const proxy_source = lan_policy.use_proxy_list ?
-		source_match('lan_proxy_ipv4_ips', null, 'lan_proxy_mac_addrs') : null;
+		source_match('lan_proxy_ipv4_ips', 'lan_proxy_mac_addrs') : null;
 	const auto_source = lan_policy.use_rule_proxy_list ?
-		source_match('lan_auto_proxy_ipv4_ips', null, 'lan_auto_proxy_mac_addrs') : null;
+		source_match('lan_auto_proxy_ipv4_ips', 'lan_auto_proxy_mac_addrs') : null;
 
 	return {
 		restrict_to_list: lan_policy.restrict_to_list,
 		direct_source: lan_policy.use_direct_list ?
-			source_match('lan_direct_ipv4_ips', null, 'lan_direct_mac_addrs') : null,
+			source_match('lan_direct_ipv4_ips', 'lan_direct_mac_addrs') : null,
 		proxy_source,
-		auto_source,
 		listed_source: lan_policy.restrict_to_list ? merge_matches([auto_source, proxy_source]) : null,
 		wan_proxy: lan_policy.use_proxy_list ? destination_match('wan_proxy_ipv4_ips', 'wan_proxy_ipv6_ips') : null,
 		wan_direct: destination_match('wan_direct_ipv4_ips', 'wan_direct_ipv6_ips'),
@@ -351,9 +340,7 @@ function get_control_matches() {
 	};
 }
 
-function add_control_pre_match_policy_rules(rules, proxy_outbound) {
-	const control = get_control_matches();
-
+function add_control_pre_match_policy_rules(rules, control, proxy_outbound) {
 	if (control.restrict_to_list)
 		push_bypass(rules, tun_unlisted_match(control.listed_source));
 	else
@@ -364,7 +351,6 @@ function add_control_pre_match_policy_rules(rules, proxy_outbound) {
 		push_route(rules, tun_match(control.wan_proxy), proxy_outbound);
 	}
 	push_bypass(rules, tun_match(control.wan_direct));
-	return control;
 }
 
 function add_control_pre_match_fallback_rules(rules, control) {
@@ -372,9 +358,7 @@ function add_control_pre_match_fallback_rules(rules, control) {
 	push_bypass(rules, tun_match(control.bypass_ports));
 }
 
-function add_control_policy_rules(rules, proxy_outbound) {
-	const control = get_control_matches();
-
+function add_control_policy_rules(rules, control, proxy_outbound) {
 	/* A `bypass` rule without `outbound` only matches in auto-redirect pre-match
 	   and is skipped for established or non-auto-redirect connections, so list
 	   mode needs a normal-path counterpart: otherwise traffic from devices that
@@ -389,7 +373,6 @@ function add_control_policy_rules(rules, proxy_outbound) {
 		push_route(rules, control.wan_proxy, proxy_outbound);
 	}
 	push_route(rules, control.wan_direct, 'direct-out');
-	return control;
 }
 
 function add_control_fallback_rules(rules, control) {
@@ -420,34 +403,43 @@ function add_mainland_rule_sets(rule_sets) {
 	});
 }
 
-function parse_dnsserver(server_addr, default_protocol) {
-	if (isEmpty(server_addr))
-		return null;
+function reject_dnsserver(option, reason) {
+	rejectConfig(sprintf('%s.%s.%s. %s', uciconfig, ucimain, option, reason));
+}
 
-	if (!match(server_addr, /:\/\//))
-		server_addr = (default_protocol || 'udp') + '://' + (validation('ip6addr', server_addr) ? `[${server_addr}]` : server_addr);
-	server_addr = parseURL(server_addr);
+function parse_dnsserver(option, default_protocol) {
+	let server_addr = uci.get(uciconfig, ucimain, option);
+	if (server_addr in [null, '', 'nil', 'wan'])
+		server_addr = wan_dns;
 
+	if (type(server_addr) !== 'string' || match(server_addr, /[[:space:]#\\]/))
+		reject_dnsserver(option, 'Enter a valid DNS server address.');
+	const scheme = match(server_addr, /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+	const protocol = scheme ? lc(scheme[1]) : default_protocol;
+	if (!(protocol in ['udp', 'tcp', 'https', 'tls', 'quic']))
+		reject_dnsserver(option, 'Use udp://, tcp://, https://, tls://, or quic://.');
+	let target = scheme ? substr(server_addr, length(scheme[0])) : server_addr;
+	if (!scheme && index(target, ':') >= 0 && validation('ip6addr', target))
+		target = `[${target}]`;
+	const parts = match(target, /^(\[[-0-9a-fA-F:.]+\]|[A-Za-z0-9_.-]+)(:([0-9]{1,5}))?([/?].*)?$/);
+	const ipv6 = parts && substr(parts[1], 0, 1) === '[';
+	const host = ipv6 ? substr(parts[1], 1, length(parts[1]) - 2) : parts?.[1];
+	const port = parts?.[3];
+	let path = parts?.[4];
+	if (!parts || !validation(ipv6 ? 'ip6addr' : 'host', host))
+		reject_dnsserver(option, 'Enter a valid DNS server address.');
+	if (port && (int(port) < 1 || int(port) > 65535))
+		reject_dnsserver(option, 'Use a port from 1 to 65535.');
+	if (protocol !== 'https' && path && path !== '/')
+		reject_dnsserver(option, 'Only https:// supports a DNS URL path or query.');
+	if (path && substr(path, 0, 1) === '?')
+		path = '/dns-query' + path;
 	return {
-		type: server_addr.protocol,
-		server: server_addr.hostname,
-		server_port: strToInt(server_addr.port),
-		path: (server_addr.pathname !== '/') ? server_addr.pathname : null,
-	}
-}
-
-function generate_outbound(node) {
-	const outbound = renderOutbound(node);
-	if (outbound && node['.name'])
-		outbound.tag = get_node_outbound_tag(node['.name']);
-	return outbound;
-}
-
-function generate_endpoint(node) {
-	const endpoint = renderEndpoint(node);
-	if (endpoint && node['.name'])
-		endpoint.tag = get_node_outbound_tag(node['.name']);
-	return endpoint;
+		type: protocol,
+		server: host,
+		server_port: port ? int(port) : null,
+		path: protocol === 'https' && path !== '/' ? path : null
+	};
 }
 
 /* Config helper end */
@@ -495,12 +487,13 @@ config.dns = {
 };
 
 if (!isEmpty(main_node)) {
+	const main_dns = parse_dnsserver('dns_server', 'tcp');
 	/* Main DNS */
 	push(config.dns.servers, {
 		tag: 'main-dns',
 		domain_resolver: make_domain_resolver(),
 		detour: 'main-out',
-		...parse_dnsserver(dns_server, 'tcp')
+		...main_dns
 	});
 	/* Bypass mode resolves everything unmatched through the mainland server. */
 	config.dns.final = (routing_mode === 'bypass_mainland_china') ? 'china-dns' : 'main-dns';
@@ -522,10 +515,10 @@ if (!isEmpty(main_node)) {
 	function domain_group_dns_server(group) {
 		if (group.kind === 'direct')
 			return (routing_mode === 'bypass_mainland_china') ? 'china-dns' : 'default-dns';
-		if (group.kind === 'main' || domain_group_outbound_tag(group) === 'main-out')
+		if (group.kind === 'main' || group.outbound === 'main-out')
 			return 'main-dns';
 
-		const outbound = domain_group_outbound_tag(group);
+		const outbound = group.outbound;
 		if (outbound in diversion_dns_servers)
 			return diversion_dns_servers[outbound];
 
@@ -535,36 +528,23 @@ if (!isEmpty(main_node)) {
 			tag,
 			domain_resolver: make_domain_resolver(),
 			detour: outbound,
-			...parse_dnsserver(dns_server, 'tcp')
+			...main_dns
 		});
 		return tag;
 	}
 
-	function add_domain_dns_rules(group) {
+	for (let group in domain_groups) {
 		const server = domain_group_dns_server(group);
-		if (length(group.suffixes))
-			push(config.dns.rules, {
-				rule_set: domain_rule_set_tag(group, 'suffix'),
-				action: 'route',
-				server
-			});
-		if (length(group.keywords))
-			push(config.dns.rules, {
-				rule_set: domain_rule_set_tag(group, 'keyword'),
-				action: 'route',
-				server
-			});
+		for (let set in group.sets)
+			push(config.dns.rules, { rule_set: set.tag, action: 'route', server });
 	}
-
-	for (let group in domain_groups)
-		add_domain_dns_rules(group);
 
 	if (routing_mode === 'bypass_mainland_china') {
 		push(config.dns.servers, {
 			tag: 'china-dns',
 			domain_resolver: make_domain_resolver(),
 			detour: null,
-			...parse_dnsserver(china_dns_server)
+			...parse_dnsserver('china_dns_server', 'udp')
 		});
 
 		push(config.dns.rules, {
@@ -598,6 +578,16 @@ if (!isEmpty(main_node)) {
 			action: 'respond'
 		});
 	}
+}
+
+if (ipv6_support === '1') {
+	const ipv6_by_outbound = {};
+	for (let server in config.dns.servers) {
+		if (server.detour)
+			ipv6_by_outbound[server.tag] = server.detour;
+	}
+	if (!isEmpty(ipv6_by_outbound))
+		config.dns.ipv6_by_outbound = ipv6_by_outbound;
 }
 /* DNS end */
 
@@ -672,33 +662,25 @@ if (!isEmpty(main_node)) {
 			return emitted_nodes[section_id];
 
 		const node = uci.get_all(uciconfig, section_id) || {};
-		if (isEmpty(node))
-			die(`Node ${section_id} is unavailable.`);
+		if (node['.type'] !== 'node')
+			rejectConfig(`Node ${section_id} is unavailable.`);
 
-		emitted_nodes[section_id] = tag || get_node_outbound_tag(section_id);
-		if (node.type === 'wireguard') {
-			const endpoint = generate_endpoint(node);
-			if (endpoint) {
-				endpoint.tag = tag || get_node_outbound_tag(section_id);
-				push(config.endpoints, endpoint);
-			}
-		} else {
-			const outbound = generate_outbound(node);
-			if (outbound) {
-				addECHDNS(config, node, make_domain_resolver());
-				outbound.tag = tag || get_node_outbound_tag(section_id);
-				push(config.outbounds, outbound);
-			}
-		}
+		const target = renderNode(node, tag || get_node_outbound_tag(section_id));
+		if (!target?.type)
+			rejectConfig(`Node ${section_id} is unavailable.`);
+		if (node.type !== 'wireguard')
+			addECHDNS(config, node, make_domain_resolver());
+		push(node.type === 'wireguard' ? config.endpoints : config.outbounds, target);
+		emitted_nodes[section_id] = target.tag;
 		return emitted_nodes[section_id];
 	}
 	function append_urltest(tag, nodes, cfg, prefix) {
 		const interval = cfg[prefix + 'urltest_interval'] || '60';
 		const tolerance = cfg[prefix + 'urltest_tolerance'] || '60';
 		if (!match(interval, /^[0-9]+$/) || int(interval) < 1)
-			die(`URLTest group ${tag}: interval must be a positive integer in seconds.`);
+			rejectConfig(`URLTest group ${tag} requires a positive interval in seconds.`);
 		if (!match(tolerance, /^[0-9]{1,5}$/) || int(tolerance) > 65535)
-			die(`URLTest group ${tag}: tolerance must be an integer from 0 to 65535 milliseconds.`);
+			rejectConfig(`URLTest group ${tag} requires an integer tolerance from 0 to 65535 milliseconds.`);
 		push(config.outbounds, {
 			type: 'urltest',
 			tag,
@@ -715,21 +697,17 @@ if (!isEmpty(main_node)) {
 			uci, uciconfig, uci.get(uciconfig, ucimain, 'main_urltest_nodes')
 		);
 		if (!length(urltest_nodes))
-			die('Main URLTest group has no available nodes.');
+			rejectConfig('Main URLTest group has no available nodes.');
 		append_urltest('main-out', urltest_nodes, uci.get_all(uciconfig, ucimain), 'main_');
 	} else {
 		append_required_node(main_node, 'main-out');
-	}
-
-	for (let i in urltest_nodes) {
-		append_required_node(i);
 	}
 
 	for (let group in domain_groups)
 		if (group.kind === 'node' && !(group.node === main_node && main_node !== 'urltest'))
 			append_required_node(group.node);
 		else if (group.kind === 'urltest')
-			append_urltest(domain_group_outbound_tag(group), group.nodes, {
+			append_urltest(group.outbound, group.nodes, {
 				urltest_interrupt_exist_connections: group.cfg.urltest_interrupt_exist_connections
 			}, '');
 }
@@ -762,28 +740,34 @@ if (!isEmpty(main_node)) {
 	);
 
 	/* Native auto_redirect pre-match: handle device and address exceptions first. */
-	const pre_match_control = add_control_pre_match_policy_rules(config.route.rules, 'main-out');
+	const control = get_control_matches();
+	add_control_pre_match_policy_rules(config.route.rules, control, 'main-out');
 
 	for (let group in domain_groups) {
-		const outbound = domain_group_outbound_tag(group);
-		for (let type in ['suffix', 'keyword']) {
-			const domains = type === 'suffix' ? group.suffixes : group.keywords;
-			if (!length(domains))
-				continue;
-
-			const match_rule = tun_match({ rule_set: domain_rule_set_tag(group, type) });
+		for (let set in group.sets) {
+			push(config.route.rule_set, set);
+			const rule = tun_match({ rule_set: set.tag });
 			if (group.kind === 'direct')
-				push_bypass(config.route.rules, match_rule);
+				push_bypass(config.route.rules, rule);
 			else
-				push_route(config.route.rules, match_rule, outbound);
+				push_route(config.route.rules, rule, group.outbound);
 		}
 	}
 
 	if (tailscale_enabled) {
-		push_route(config.route.rules, { inbound: tailscale_tag }, 'direct-out');
+		const direct_match = { inbound: tailscale_tag };
+		if (tailscale_advertise_exit_node) {
+			/* Keep local services and advertised subnets reachable directly. */
+			direct_match.ip_is_private = true;
+			if (length(tailscale_advertise_routes))
+				direct_match.ip_cidr = tailscale_advertise_routes;
+		}
+		push_route(config.route.rules, direct_match, 'direct-out');
 		push_route(config.route.rules, { preferred_by: tailscale_tag }, tailscale_tag);
+		if (tailscale_advertise_exit_node)
+			push(config.route.rules, { inbound: tailscale_tag, port: 53, action: 'hijack-dns' });
 	}
-	add_control_pre_match_fallback_rules(config.route.rules, pre_match_control);
+	add_control_pre_match_fallback_rules(config.route.rules, control);
 
 	if (routing_mode === 'bypass_mainland_china') {
 		push_bypass(config.route.rules, tun_match({ rule_set: 'geosite-cn' }));
@@ -791,23 +775,11 @@ if (!isEmpty(main_node)) {
 	}
 
 	push(config.route.rules, { action: 'sniff' });
-	const control = add_control_policy_rules(config.route.rules, 'main-out');
+	add_control_policy_rules(config.route.rules, control, 'main-out');
 
-	for (let group in domain_groups) {
-		const outbound = domain_group_outbound_tag(group);
-		if (length(group.suffixes))
-			push(config.route.rules, {
-				rule_set: domain_rule_set_tag(group, 'suffix'),
-				action: 'route',
-				outbound
-			});
-		if (length(group.keywords))
-			push(config.route.rules, {
-				rule_set: domain_rule_set_tag(group, 'keyword'),
-				action: 'route',
-				outbound
-			});
-	}
+	for (let group in domain_groups)
+		for (let set in group.sets)
+			push_route(config.route.rules, { rule_set: set.tag }, group.outbound);
 
 	if (tailscale_enabled)
 		push_route(config.route.rules, { preferred_by: tailscale_tag }, tailscale_tag);
@@ -828,11 +800,6 @@ if (!isEmpty(main_node)) {
 
 	config.route.final = 'main-out';
 
-	for (let group in domain_groups) {
-		add_inline_domain_rule_set(config.route.rule_set, group, 'suffix');
-		add_inline_domain_rule_set(config.route.rule_set, group, 'keyword');
-	}
-
 	if (routing_mode === 'bypass_mainland_china') {
 		add_mainland_rule_sets(config.route.rule_set);
 	}
@@ -842,27 +809,9 @@ if (!isEmpty(main_node)) {
 }
 /* Routing rules end */
 
-/* Experimental start */
-/* The cache file only persists Clash API state such as the clash mode and the
-   selected group member, so it is only worth writing while the API is enabled. */
-const enable_clash_api = main_node === 'urltest' ||
-	length(filter(domain_groups, (group) => group.kind === 'urltest')) > 0;
-if (enable_clash_api) {
-	config.experimental = {
-		clash_api: {
-			external_controller: `127.0.0.1:${clash_api_port}`
-		},
-		cache_file: {
-			enabled: true,
-			path: HP_DIR + '/cache/cache.db',
-			store_dns: false
-		}
-	};
-}
-/* Experimental end */
-
 /* Services */
-if (dashboard_enabled || tailscale_enabled)
+if (dashboard_enabled || tailscale_enabled || main_node === 'urltest' ||
+    length(filter(domain_groups, (group) => group.kind === 'urltest')))
 	config.services = [
 		{
 			type: 'api',
@@ -877,6 +826,7 @@ if (dashboard_enabled || tailscale_enabled)
 		}
 	];
 
-system('mkdir -p ' + RUN_DIR);
-if (!writefile(RUN_DIR + '/sing-box-c.json.new', sprintf('%.J\n', removeBlankAttrs(config))))
+if (!ARGV[0] && system('mkdir -p ' + RUN_DIR) !== 0)
+	exit(1);
+if (!writeConfig(ARGV[0] || RUN_DIR + '/sing-box-c.json.new', config))
 	exit(1);

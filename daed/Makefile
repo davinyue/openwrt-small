@@ -5,13 +5,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed
-PKG_VERSION:=2026.11.09
-PKG_RELEASE:=2
+PKG_VERSION:=2026.12.10
+PKG_RELEASE:=1
 
-PKG_SOURCE:=daed-src-2026.11.09-a25f8d76d474.tar.gz
+PKG_SOURCE:=daed-src-2026.12.10-c4110f68da8f.tar.gz
 PKG_SOURCE_URL:=https://github.com/kenzok8/openwrt-daede/releases/download/daed-src
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
-PKG_HASH:=a25f8d76d4745a114f52f7b80d0636aad7e4a9be06488db8e2753dc119547dd0
+PKG_HASH:=c4110f68da8faf902a56a508c5a8b5fe881dd3b01160f162d16930347f7633ac
 
 PKG_LICENSE:=AGPL-3.0-only MIT
 PKG_LICENSE_FILES:=LICENSE wing/LICENSE
@@ -23,13 +23,6 @@ PKG_BUILD_DIR:=$(DAED_BUILD_DIR)/wing
 PKG_BUILD_DEPENDS:=golang/host bpf-headers
 PKG_BUILD_PARALLEL:=1
 PKG_BUILD_FLAGS:=no-mips16
-
-# armv7 lacks a CO-RE vmlinux.h for the trace eBPF (under wing/dae-core), so
-# trace's bpf2go fails there. Apply sbwml/openwrt_helloworld's arm patches
-# (add vmlinux-arm.h + drop the kprobe that doesn't work) to build on arm.
-ifeq ($(ARCH),arm)
-PATCH_DIR:=$(CURDIR)/patches_arm
-endif
 
 GO_PKG:=github.com/daeuniverse/dae-wing
 

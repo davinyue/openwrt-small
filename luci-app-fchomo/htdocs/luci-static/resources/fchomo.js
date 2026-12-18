@@ -292,7 +292,7 @@ const routing_port_type = [
 	['common_udpport', _('Common ports (bypass P2P traffic)'), uci.get('fchomo', 'config', 'common_udpport') || '20-21,22,53,80,110,143,443,853,993,995,8080,8443,9418'],
 	['smtp_tcpport', _('%s ports').format(_('SMTP')), uci.get('fchomo', 'config', 'smtp_tcpport') || '465,587'],
 	['stun_port', _('%s ports').format(_('STUN')), uci.get('fchomo', 'config', 'stun_port') || '3478,19302'],
-	['turn_port', _('%s ports').format(_('TURN')), uci.get('fchomo', 'config', 'turn_port') || '5349'],
+	['turn_tcpport', _('%s ports').format(_('TURN')), uci.get('fchomo', 'config', 'turn_tcpport') || '5349'],
 	['google_fcm_port', _('%s ports').format(_('Google FCM')), uci.get('fchomo', 'config', 'google_fcm_port') || '443,5228-5230'],
 	['steam_client_port', _('%s ports').format(_('Steam Client')), uci.get('fchomo', 'config', 'steam_client_port') || '27015-27050'],
 	['steam_p2p_udpport', _('%s ports').format(_('Steam P2P')), uci.get('fchomo', 'config', 'steam_p2p_udpport') || '3478,4379,4380,27000-27100'],
@@ -748,33 +748,57 @@ const CBICopyValue = form.Value.extend({
 	__name__: 'CBI.CopyValue',
 
 	readonly: true,
+	editable : false,
+
+	renderCopyButton(getValue) {
+		return E('button', {
+			class: 'cbi-button cbi-button-add',
+			click: ui.createHandlerFn(this, async () => {
+				try {
+					await navigator.clipboard.writeText(String(getValue() ?? ''));
+					console.log('Content copied to clipboard!');
+					alert(_('Content copied to clipboard!'));
+				} catch (e) {
+					console.error('Failed to copy: ', e);
+				}
+				/* Deprecated
+				let inputEl = document.getElementById(this.cbid(section_id)).querySelector('input');
+				inputEl.select();
+				document.execCommand("copy");
+				inputEl.blur();
+				*/
+			})
+		}, [ _('📋') ]);
+	},
 
 	renderWidget(section_id, option_index, cfgvalue) {
-		let node = form.Value.prototype.renderWidget.apply(this, arguments);
+		const node = form.Value.prototype.renderWidget.apply(this, arguments);
 
-		node.classList.add('control-group');
+		if (!this.password)
+			node.classList.add('control-group');
 
-		if (this.section.section) // modalonly
-			node.appendChild(E('button', {
-				class: 'cbi-button cbi-button-add',
-				click: ui.createHandlerFn(this, async (section_id) => {
-					try {
-						await navigator.clipboard.writeText(this.formvalue(section_id));
-						console.log('Content copied to clipboard!');
-					} catch (e) {
-						console.error('Failed to copy: ', e);
-					}
-					/* Deprecated
-					let inputEl = document.getElementById(this.cbid(section_id)).querySelector('input');
-					inputEl.select();
-					document.execCommand("copy");
-					inputEl.blur();
-					*/
-					return alert(_('Content copied to clipboard!'));
-				}, section_id)
-			}, [ _('Copy') ]));
+		(node.querySelector('.control-group') || node)
+			.appendChild(this.renderCopyButton(() =>
+				this.formvalue(section_id)
+			));
 
 		return node;
+	},
+
+	textvalue(section_id) {
+		const value = this.cfgvalue(section_id) ?? '';
+
+		return E('div', {
+			class: 'control-group'
+		}, [
+			E('input', {
+				type: this.password ? 'password' : 'text',
+				class: this.password ? 'cbi-input-password' : 'cbi-input-text',
+				disabled: this.readonly || null,
+				value: value,
+			}),
+			this.renderCopyButton(() => value)
+		]);
 	}
 });
 
